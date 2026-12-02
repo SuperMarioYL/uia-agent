@@ -218,8 +218,11 @@ def fallback_regions(
     # helper or there is no live Windows session; that exception must degrade
     # to an empty region list so run falls through to the LLM step, instead of
     # crashing the whole run (the v0.4.0 contract for any vision-step failure).
+    # Unpacking the screenshotter's return value happens under the same guard:
+    # an unexpected shape is the screenshotter's failure, not a caller bug.
     try:
         shot = shoot(app)
+        image, offset = _split_shot(shot)
     except Exception as exc:  # noqa: BLE001 - screenshot helper missing / no session
         _log.warning(
             "vision screenshot unavailable (shoot failed: %s); "
@@ -227,8 +230,20 @@ def fallback_regions(
             exc,
         )
         return []
-    image, offset = _split_shot(shot)
-    regions = engine.regions(image)
+    # The extraction step itself must degrade too: a raising engine, or a
+    # pytesseract payload whose columns differ from what TesseractEngine expects
+    # (KeyError / IndexError / TypeError), used to escape this function and
+    # abort the run — the last unguarded vision step after the v0.4.0 /
+    # v0.7.0 / v0.8.0 guards.
+    try:
+        regions = engine.regions(image)
+    except Exception as exc:  # noqa: BLE001 - OCR engine / payload-shape failure
+        _log.warning(
+            "vision OCR failed (region extraction raised: %s); "
+            "degrading to the LLM step",
+            exc,
+        )
+        return []
     # Apply the window's screen offset so OCR (window-relative) coordinates
     # become screen-absolute before the agent clicks them — a window not at
     # screen origin (0, 0) would otherwise receive a silently offset click.

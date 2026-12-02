@@ -77,19 +77,30 @@ def _resolve_live_control(node: UIANode, app: str) -> Any:
 
 def _find_matching(control: Any, target: UIANode) -> Any:
     """DFS the live tree for a control whose (role, name, bbox) matches ``target``."""
-    role_name = getattr(control, "ControlTypeName", "") or ""
+    # A control can vanish between the snapshot and this re-walk; uiautomation
+    # then raises ElementNotAvailable on every property read. Skip that whole
+    # subtree (its children are unreadable too) instead of letting the raw
+    # error abort the run — `agent.run` only catches ActionError, so this must
+    # stay a "not found here" result, symmetric with the guarded pattern calls.
+    try:
+        role_name = getattr(control, "ControlTypeName", "") or ""
+        name = (getattr(control, "Name", "") or "").strip() or None
+    except Exception:
+        return None
     role = role_name[: -len("Control")] if role_name.endswith("Control") else role_name
-    name = (getattr(control, "Name", "") or "").strip() or None
 
     if role == target.role and name == target.name:
-        rect = getattr(control, "BoundingRectangle", None)
-        if rect is not None:
-            try:
-                bbox = (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
-            except Exception:
-                bbox = (0, 0, 0, 0)
-            if _bbox_overlap(bbox, target.bbox) > 0.5:
-                return control
+        try:
+            rect = getattr(control, "BoundingRectangle", None)
+            bbox = (
+                (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+                if rect is not None
+                else None
+            )
+        except Exception:
+            bbox = None
+        if bbox is not None and _bbox_overlap(bbox, target.bbox) > 0.5:
+            return control
 
     try:
         children = control.GetChildren() or []

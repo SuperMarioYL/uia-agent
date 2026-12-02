@@ -105,11 +105,12 @@ def _patterns_for(control: Any) -> list[str]:
     )
     found: list[str] = []
     for label, accessor in candidates:
-        getter = getattr(control, accessor, None)
-        if getter is None:
-            continue
+        # The getter lookup itself can raise: uiautomation resolves these
+        # accessors on a live COM element, so a control that vanished mid-walk
+        # raises ElementNotAvailable here. Skip that pattern, not the snapshot.
         try:
-            if getter():
+            getter = getattr(control, accessor, None)
+            if getter is not None and getter():
                 found.append(label)
         except Exception:
             continue
@@ -117,26 +118,29 @@ def _patterns_for(control: Any) -> list[str]:
 
 
 def _read_value(control: Any) -> str | None:
-    getter = getattr(control, "GetValuePattern", None)
-    if getter is None:
-        return None
     try:
+        getter = getattr(control, "GetValuePattern", None)
+        if getter is None:
+            return None
         pattern = getter()
+        if pattern is None:
+            return None
+        value = getattr(pattern, "Value", None)
     except Exception:
         return None
-    if pattern is None:
-        return None
-    value = getattr(pattern, "Value", None)
     if isinstance(value, str) and value:
         return value
     return None
 
 
 def _read_bbox(control: Any) -> tuple[int, int, int, int]:
-    rect = getattr(control, "BoundingRectangle", None)
-    if rect is None:
-        return (0, 0, 0, 0)
+    # Both the property read and the rect conversion can raise on a stale
+    # element; an unreadable box degrades to the zero box, like the rest of the
+    # per-node reads in `_walk`.
     try:
+        rect = getattr(control, "BoundingRectangle", None)
+        if rect is None:
+            return (0, 0, 0, 0)
         return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
     except Exception:
         return (0, 0, 0, 0)
@@ -175,10 +179,21 @@ def _walk(
     if _is_offscreen(bbox):
         return None
 
-    role = _role_of(control)
-    name_attr = getattr(control, "Name", "") or ""
-    name = name_attr.strip() or None
-    automation_id = getattr(control, "AutomationId", "") or None
+    # Identity reads can raise on a stale element (ElementNotAvailable after a
+    # repaint). Degrade per field like IsEnabled / bbox / value below instead of
+    # aborting the whole snapshot over one unreadable node.
+    try:
+        role = _role_of(control)
+    except Exception:
+        role = "Unknown"
+    try:
+        name = (getattr(control, "Name", "") or "").strip() or None
+    except Exception:
+        name = None
+    try:
+        automation_id = getattr(control, "AutomationId", "") or None
+    except Exception:
+        automation_id = None
 
     try:
         enabled = bool(getattr(control, "IsEnabled", True))

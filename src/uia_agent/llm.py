@@ -8,6 +8,7 @@ Provider selection: env vars decide.
   - ANTHROPIC_API_KEY present  → Anthropic (default model: claude-sonnet-4-6)
   - OPENAI_API_KEY present     → OpenAI    (default model: gpt-4o-2024-11-20)
   - both present               → Anthropic wins unless UIA_AGENT_PROVIDER overrides
+  - UIA_AGENT_PROVIDER=<typo>  → RuntimeError (an unknown override is not ignored)
   - neither                    → RuntimeError at first call
 
 Model overrides: UIA_AGENT_MODEL=... pins a specific model id.
@@ -139,6 +140,16 @@ def default_client() -> LLMClient:
     override = (os.getenv("UIA_AGENT_PROVIDER") or "").strip().lower()
     have_anthropic = bool(os.getenv("ANTHROPIC_API_KEY"))
     have_openai = bool(os.getenv("OPENAI_API_KEY"))
+
+    if override and override not in {"anthropic", "openai"}:
+        # An explicit override that names no provider is a configuration error:
+        # silently falling through to the key-presence default would run the
+        # user's task on a provider they did not ask for (e.g. the typo
+        # `UIA_AGENT_PROVIDER=opena` selecting Anthropic).
+        raise RuntimeError(
+            f"UIA_AGENT_PROVIDER={override!r} is not a known provider; "
+            "use 'anthropic' or 'openai', or leave it unset to auto-select"
+        )
 
     if override == "anthropic":
         if not have_anthropic:

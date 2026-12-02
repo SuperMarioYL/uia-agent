@@ -4,6 +4,61 @@ All notable changes to **uia-agent** are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] — 2026-12-03
+
+Fix-led release from a read of the shipped v0.10.0 source: four places where one
+unreadable UIA control, one failed OCR extraction, or one misspelled environment
+variable turned a recoverable per-step condition into a run-aborting exception.
+Every fix completes a contract the code already documents; the UIA-first happy
+path and the dependency-free core are unchanged.
+
+### Fixed
+
+- **fix-walk-stale-property-crash.** `_walk` guarded the per-node reads it
+  remembered to wrap (`IsControlElement`, `IsEnabled`, `GetChildren`, the bbox
+  *conversion*, the pattern/value *calls*) but not the property lookups
+  themselves: `ControlTypeName` / `Name` / `AutomationId` (`uia_tree.py:178-181`),
+  `getattr(control, "BoundingRectangle", None)` (`uia_tree.py:136`), the
+  pattern-getter lookup (`uia_tree.py:108`) and `getattr(pattern, "Value", None)`
+  (`uia_tree.py:129`). uiautomation raises `ElementNotAvailable` when a control
+  vanishes mid-walk — the normal repaint race — so one stale leaf raised out of
+  `snapshot_from` and every readable sibling was lost with it, even though the
+  neighbouring reads in the same function degrade (bbox → zero box, `IsEnabled`
+  → `True`, value → `None`, patterns → `[]`). Those reads now degrade the same
+  way (role → `"Unknown"`, name/automation_id → `None`), so a named control whose
+  label cannot be read is kept as an unnamed leaf with its patterns intact
+  instead of aborting the snapshot.
+- **fix-find-matching-stale-crash.** `_find_matching` (`actions.py:80-86`) read
+  `ControlTypeName` / `Name` / `BoundingRectangle` off every live control with no
+  guard. Re-resolution runs *after* the snapshot, precisely when a control can
+  have disappeared (a dialog closed, a menu collapsed); the resulting
+  `ElementNotAvailable` propagated out of `dispatch`, and `agent.run` catches only
+  `ActionError`, so a stale sibling aborted the whole multi-step run at the CLI's
+  generic `[error]` exit instead of becoming the per-step error the LLM can
+  correct — the same contract the v0.9.0 coordinate-Click guard closed one call
+  later. A read failure now skips that subtree and the DFS continues with the
+  next sibling.
+- **fix-vision-region-extraction-crash.** `fallback_regions` guards the
+  screenshot (v0.7.0), `TesseractEngine.regions` guards `image_to_data` (v0.4.0)
+  and `_vision_fallback_event` guards the click (v0.8.0) — but
+  `engine.regions(image)` itself (`vision.py:231`) and the OCR-dict
+  post-processing (`vision.py:138-141`, `int(data["left"][i])` &c.) were
+  unguarded, so a raising engine, or a pytesseract payload whose column set
+  differs from what the engine expects, aborted the run instead of degrading to
+  the LLM step. The screenshotter's return value is now also unpacked under the
+  screenshot guard. Both paths log and return `[]`, completing the vision
+  contract for every step.
+- **fix-provider-override-fail-open.** `default_client` (`llm.py:139-155`)
+  normalized `UIA_AGENT_PROVIDER` and branched on `anthropic` / `openai`, then
+  fell through to the key-presence default for anything else — so a typo
+  (`UIA_AGENT_PROVIDER=opena`) silently selected Anthropic even with only
+  `OPENAI_API_KEY` set, and the user never learned their explicit override was
+  dropped. A non-empty unknown override now raises a clear `RuntimeError` naming
+  the value and the accepted choices; valid overrides and the unset case are
+  unchanged.
+
+[0.11.0]: https://github.com/SuperMarioYL/uia-agent/releases/tag/v0.11.0
+
 ## [0.10.0] — 2026-10-26
 
 Fix-led release from the post-ship artifact + metadata review: the demo GIF the
